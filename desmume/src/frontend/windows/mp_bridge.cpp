@@ -46,15 +46,17 @@ const u8  MP_WIRE_VER = 2;        // wire version: LAN beacon byte AND relay han
 // Default relay for the online dialogs; a saved custom value wins.
 const char* MP_DEFAULT_RELAY = "193.122.236.144:7833";
 
-// Hosting needs an inbound firewall rule; if ours is missing we ask, then add it with one admin prompt.
+// Hosting needs inbound firewall rules; if ours are missing we ask, then add them with one admin prompt.
 const wchar_t* MP_FW_RULE = L"DeSmuME (Project PM)";
+const int MP_BEACON_PORT = 7821;   // LAN game list (UDP)
 
 static void mpFwLower(std::wstring& s)
 {
     for (size_t i = 0; i < s.size(); i++) s[i] = towlower(s[i]);
 }
 
-static bool mpFwRulePresent(const wchar_t* exe)
+// proto is the registry token: L"6" = TCP, L"17" = UDP.
+static bool mpFwRulePresent(const wchar_t* exe, const wchar_t* proto, int port)
 {
     HKEY k;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
@@ -62,7 +64,8 @@ static bool mpFwRulePresent(const wchar_t* exe)
         0, KEY_READ, &k) != ERROR_SUCCESS) return false;
 
     // rule values are pipe-delimited tokens: v2.x|Action=Allow|...|App=path|...|Name=...|
-    std::wstring wantPort = L"|lport="; wantPort += std::to_wstring(MP_PORT); wantPort += L"|";
+    std::wstring wantPort = L"|lport="; wantPort += std::to_wstring(port); wantPort += L"|";
+    std::wstring wantProto = L"|protocol="; wantProto += proto; wantProto += L"|";
     std::wstring wantName = L"|name="; wantName += MP_FW_RULE; wantName += L"|";
     std::wstring wantApp  = L"|app=";  wantApp  += exe;        wantApp  += L"|";
     mpFwLower(wantName); mpFwLower(wantApp);
@@ -81,7 +84,7 @@ static bool mpFwRulePresent(const wchar_t* exe)
         found = v.find(wantName) != std::wstring::npos
              && v.find(wantApp)  != std::wstring::npos
              && v.find(wantPort) != std::wstring::npos   // older builds opened every port
-             && v.find(L"|protocol=6|")   != std::wstring::npos
+             && v.find(wantProto) != std::wstring::npos
              && v.find(L"|action=allow|") != std::wstring::npos
              && v.find(L"|dir=in|")       != std::wstring::npos
              && v.find(L"|active=true|")  != std::wstring::npos;
@@ -100,14 +103,18 @@ static void mpEnsureFirewall()
     DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
     if (!n || n >= MAX_PATH) return;
 
-    if (mpFwRulePresent(exe)) { printf("[BR] firewall rule ok\n"); return; }
+    if (mpFwRulePresent(exe, L"6", MP_PORT) && mpFwRulePresent(exe, L"17", MP_BEACON_PORT))
+    {
+        printf("[BR] firewall rules ok\n");
+        return;
+    }
 
     if (MessageBoxW(NULL,
         L"To let friends join your hosted game, Windows Firewall needs an\n"
-        L"inbound rule for this emulator on TCP port 7820 (without it,\n"
-        L"players outside your PC usually can't connect even with the port\n"
-        L"forwarded).  Any existing firewall rules for this emulator are\n"
-        L"replaced by it.\n\n"
+        L"inbound rule for this emulator on TCP port 7820, plus UDP 7821 for\n"
+        L"the LAN game list (without it, players outside your PC usually\n"
+        L"can't connect even with the port forwarded).  Any existing firewall\n"
+        L"rules for this emulator are replaced by these.\n\n"
         L"Add the rule now?  Windows will show one administrator prompt.",
         L"Project PM - enable hosting", MB_YESNO | MB_ICONQUESTION) != IDYES)
     {
@@ -122,12 +129,14 @@ static void mpEnsureFirewall()
     std::wstring cmd = std::wstring(sys) + L"\\cmd.exe";
 
     // The delete clears the block rule a declined Windows prompt leaves behind.
-    wchar_t args[1600];
-    swprintf(args, 1600,
+    wchar_t args[2600];
+    swprintf(args, 2600,
         L"/s /c \"\"%ls\\netsh.exe\" advfirewall firewall delete rule name=all program=\"%ls\" & "
         L"\"%ls\\netsh.exe\" advfirewall firewall add rule name=\"%ls\" dir=in action=allow "
-        L"program=\"%ls\" protocol=TCP localport=%d enable=yes profile=any\"",
-        sys, exe, sys, MP_FW_RULE, exe, MP_PORT);
+        L"program=\"%ls\" protocol=TCP localport=%d enable=yes profile=any & "
+        L"\"%ls\\netsh.exe\" advfirewall firewall add rule name=\"%ls\" dir=in action=allow "
+        L"program=\"%ls\" protocol=UDP localport=%d enable=yes profile=any\"",
+        sys, exe, sys, MP_FW_RULE, exe, MP_PORT, sys, MP_FW_RULE, exe, MP_BEACON_PORT);
     HINSTANCE rc = ShellExecuteW(NULL, L"runas", cmd.c_str(), args, sys, SW_SHOWMINNOACTIVE);
     printf("[BR] firewall rule %s\n",
         ((INT_PTR)rc > 32) ? "repair launched" : "not added (admin prompt declined)");
@@ -930,6 +939,8 @@ struct BridgeSt
     u8 beat = 0;
     std::vector<u8> lastParty, lastPkt;
     u32 dbgTx = 0, dbgRx = 0, dbgPktTx = 0, dbgPktRx = 0;
+    bool battleShared = false;  // latched for the rest of a battle once it proves shared
+    bool blockSpeed = false;    // fast-forward and speed-up are off while this is set
 
     // roleSeenAt = lobby presence (roster, beacon); gameSeenAt = in-game presence (what the ROM sees).
     u32 roleSeenAt[9] = {};
@@ -1461,6 +1472,11 @@ void MpWatch_OnWrite(unsigned int address, int size, unsigned int value)
     }
 }
 
+bool MpBridge_BlockSpeedup()
+{
+    return gBr.armed && gBr.blockSpeed;
+}
+
 void MpBridge_Pump()
 {
     if (!gBr.armed) return;
@@ -1727,6 +1743,19 @@ void MpBridge_Pump()
         u8 pm = gBr.GamePeerMask(myRole);
         apWr8(gBr.ctl + 7, pm ? 2 : 1);   // status
         apWr8(gBr.ctl + 9, pm);           // peerMask
+
+        // Speed-up lock: the ROM only waits on a partner or publishes moveReady in a battle shared with another player.
+        u8 inBattle = apRd8(gBr.exportBlk + 0x10);
+        if (!inBattle) gBr.battleShared = false;
+        else if (apRd8(gBr.exportBlk + 0x1F)) gBr.battleShared = true;
+        u32 waitPtr = apRd32(gBr.disc + 9*4);
+        bool waiting = waitPtr >= 0x02000000 && waitPtr < 0x02400000 && apRd32(waitPtr) != 0;
+        gBr.blockSpeed = pm && inBattle && (waiting || gBr.battleShared);
+    }
+    else
+    {
+        gBr.battleShared = false;
+        gBr.blockSpeed = false;
     }
 
     if ((gBr.frame % 120) == 0)

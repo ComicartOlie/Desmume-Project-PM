@@ -34,6 +34,7 @@
 #include "winutil.h"
 
 int FastForward=0;
+bool ThrottleForceNormal=false;
 static u64 tmethod,tfreq,afsfreq;
 static const u64 core_desiredfps = 3920763; //59.8261
 static u64 desiredfps = core_desiredfps;
@@ -119,10 +120,13 @@ waiter:
 
 	u64 ttime = GetCurTime();
 
+	// Project PM: a speed above 100% is ignored while the speed lock is on
+	const u64 desiredfps = (ThrottleForceNormal && ::desiredfps > core_desiredfps) ? core_desiredfps : ::desiredfps;
+
 	if((ttime - ltime) < (tfreq / desiredfps))
 	{
 		u64 sleepy;
-		sleepy = (tfreq / desiredfps) - (ttime - ltime);  
+		sleepy = (tfreq / desiredfps) - (ttime - ltime);
 		sleepy *= 1000;
 		if(tfreq >= 65536)
 			sleepy /= afsfreq;

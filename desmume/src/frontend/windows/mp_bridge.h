@@ -8,6 +8,9 @@
 // Per-frame pump. Call right after NDS_exec returns, inside the run loop's lock.
 void MpBridge_Pump();
 
+// True while the local player is in a battle shared with another player: no fast-forward or speed-up then.
+bool MpBridge_BlockSpeedup();
+
 // Close sockets. Call before WSACleanup.
 void MpBridge_Shutdown();
 

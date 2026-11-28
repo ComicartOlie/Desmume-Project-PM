@@ -20,6 +20,7 @@
 
 extern int FastForward;
 extern bool FrameLimit;
+extern bool ThrottleForceNormal;   // Project PM: cap the throttle at 100% speed
 void IncreaseSpeed();
 void DecreaseSpeed();
 

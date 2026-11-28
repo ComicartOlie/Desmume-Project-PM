@@ -1370,6 +1370,11 @@ static void StepRunLoop_Throttle(bool allowSleep = true, int forceFrameSkip = -1
 	int skipRate = (forceFrameSkip < 0) ? frameskiprate : forceFrameSkip;
 	int ffSkipRate = (forceFrameSkip < 0) ? 9 : forceFrameSkip;
 
+	// Project PM: normal speed only while a battle is shared with another player
+	const bool mpSpeedLock = MpBridge_BlockSpeedup();
+	ThrottleForceNormal = mpSpeedLock;
+	if (mpSpeedLock) FastForward = 0;
+
 	if(lastskiprate != skipRate)
 	{
 		lastskiprate = skipRate;
@@ -1407,7 +1412,7 @@ static void StepRunLoop_Throttle(bool allowSleep = true, int forceFrameSkip = -1
 		if (mainLoopData.framestoskip < 1)
 			mainLoopData.framestoskip += ffSkipRate;
 	}
-	else if((/*autoframeskipenab && frameskiprate ||*/ FrameLimit) && allowSleep)
+	else if((/*autoframeskipenab && frameskiprate ||*/ FrameLimit || mpSpeedLock) && allowSleep)
 	{
 		SpeedThrottle();
 	}
